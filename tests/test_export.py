@@ -112,3 +112,59 @@ def test_existing_dir_is_not_cleared(tmp_path: Path) -> None:
     write_daily_parquet(frame, tmp_path, mission="NISAR")
     assert (tmp_path / "keep_me.txt").exists()
     assert len(list(tmp_path.glob("*.parquet"))) == 1
+
+
+def test_rerun_merges_and_fresh_row_wins(tmp_path: Path) -> None:
+    """A re-harvest unions with the existing file; the fresh row wins a granule_id collision."""
+    write_daily_parquet(_daily_frame(["2025-01-01", "2025-01-01"]), tmp_path, mission="NISAR")
+    # Fresh harvest: SCENE_001 reprocessed (new polarization), plus a brand-new SCENE_002.
+    fresh = pd.DataFrame(
+        {
+            "granule_id": ["SCENE_001", "SCENE_002"],
+            "platform": ["NISAR"] * 2,
+            "geometry": ["POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))"] * 2,
+            "start_time": pd.to_datetime(
+                ["2025-01-01T05:00:00", "2025-01-01T06:00:00"]
+            ).tz_localize("UTC"),
+            "stop_time": pd.to_datetime(["2025-01-01T05:00:10", "2025-01-01T06:00:10"]).tz_localize(
+                "UTC"
+            ),
+            "polarization": [["VV"], ["HH"]],
+            "beam_mode": [None, None],
+            "product_type": ["RSLC"] * 2,
+            "processing_level": ["L1"] * 2,
+        }
+    )
+    write_daily_parquet(fresh, tmp_path, mission="NISAR")
+    reread = pd.read_parquet(tmp_path / "NISAR_ocean_20250101.parquet")
+    by_id = {row.granule_id: row for row in reread.itertuples()}
+    assert set(by_id) == {"SCENE_000", "SCENE_001", "SCENE_002"}
+    # The fresh version of SCENE_001 (polarization VV) replaced the old one.
+    assert list(by_id["SCENE_001"].polarization) == ["VV"]
+    # SCENE_000, absent from the fresh search, was kept.
+    assert list(by_id["SCENE_000"].polarization) == ["HH", "HV"]
+
+
+def test_rerun_with_fewer_rows_keeps_previous_rows(tmp_path: Path) -> None:
+    """A re-harvest returning fewer rows must not drop rows already on disk (issue #26)."""
+    write_daily_parquet(_daily_frame(["2025-01-01"] * 5), tmp_path, mission="NISAR")
+    write_daily_parquet(_daily_frame(["2025-01-01"]), tmp_path, mission="NISAR")
+    reread = pd.read_parquet(tmp_path / "NISAR_ocean_20250101.parquet")
+    assert len(reread) == 5
+
+
+def test_merge_disabled_replaces_wholesale(tmp_path: Path) -> None:
+    write_daily_parquet(_daily_frame(["2025-01-01"] * 5), tmp_path, mission="NISAR")
+    write_daily_parquet(
+        _daily_frame(["2025-01-01"]), tmp_path, mission="NISAR", merge_existing=False
+    )
+    reread = pd.read_parquet(tmp_path / "NISAR_ocean_20250101.parquet")
+    assert len(reread) == 1
+
+
+def test_shrunk_fresh_search_warns(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    write_daily_parquet(_daily_frame(["2025-01-01"] * 10), tmp_path, mission="NISAR")
+    with caplog.at_level("WARNING"):
+        write_daily_parquet(_daily_frame(["2025-01-01"]), tmp_path, mission="NISAR")
+    warnings = [record.message for record in caplog.records if record.levelname == "WARNING"]
+    assert any("previous version holds 10" in message for message in warnings)

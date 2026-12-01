@@ -332,6 +332,127 @@ def test_conf_file_overwrite_true_reharvests_existing_day_files(
     ]
 
 
+def test_out_of_window_crossers_are_clipped_before_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The overlap search for day D also returns the D-1 midnight-crosser; only the rows
+    whose ``start_time`` falls on D may reach the exporter (issue #26)."""
+    out = tmp_path / "out"
+    exported: list[pd.DataFrame] = []
+
+    monkeypatch.setattr(cli.search_module, "search", lambda **kw: [FakeProduct()])
+
+    def crossing_frame(products, mission):  # type: ignore[no-untyped-def]
+        return _frame(
+            [
+                ("CROSSER", "2025-03-01T23:59:40", "2025-03-02T00:00:17"),
+                ("DAY2", "2025-03-02T05:00:00", "2025-03-02T05:00:10"),
+            ]
+        )
+
+    def capture_write(df, output_dir, **kwargs):  # type: ignore[no-untyped-def]
+        exported.append(df.copy())
+        return []
+
+    monkeypatch.setattr(cli.extract, "to_dataframe", crossing_frame)
+    monkeypatch.setattr(cli.export, "write_daily_parquet", capture_write)
+
+    rc = cli.main(["harvest", "--outputdir", str(out), "--start", "2025-03-02"])
+    assert rc == 0
+    assert len(exported) == 1
+    assert list(exported[0]["granule_id"]) == ["DAY2"]
+    assert exported[0]["start_time"].dt.date.tolist() == [dt.date(2025, 3, 2)]
+
+
+def test_crosser_only_search_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the day's only search result is the previous day's crosser, nothing is written."""
+    out = tmp_path / "out"
+    exported: list[pd.DataFrame] = []
+
+    monkeypatch.setattr(cli.search_module, "search", lambda **kw: [FakeProduct()])
+
+    def crossing_frame(products, mission):  # type: ignore[no-untyped-def]
+        return _frame([("CROSSER", "2025-03-01T23:59:40", "2025-03-02T00:00:17")])
+
+    def capture_write(df, output_dir, **kwargs):  # type: ignore[no-untyped-def]
+        exported.append(df.copy())
+        return []
+
+    monkeypatch.setattr(cli.extract, "to_dataframe", crossing_frame)
+    monkeypatch.setattr(cli.export, "write_daily_parquet", capture_write)
+
+    rc = cli.main(["harvest", "--outputdir", str(out), "--start", "2025-03-02"])
+    assert rc == 0
+    assert exported == []
+    assert not list(out.glob("*.parquet"))
+
+
+def test_crosser_cannot_clobber_previous_day_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end regression (issue #26): with the real exporter, the search for day D
+    returns only the D-1 midnight-crosser; the run must leave D-1's full file untouched
+    and must not create a file for D."""
+    out = tmp_path / "out"
+    current: dict[str, dt.date] = {}
+
+    def fake_search(**kwargs: Any) -> list[object]:
+        current["day"] = kwargs["start"]
+        return [FakeProduct()]
+
+    def fake_frame(products, mission):  # type: ignore[no-untyped-def]
+        if current["day"] == dt.date(2025, 3, 1):
+            rows = [
+                ("FULL_A", "2025-03-01T05:00:00", "2025-03-01T05:00:10"),
+                ("FULL_B", "2025-03-01T10:00:00", "2025-03-01T10:00:10"),
+                ("FULL_C", "2025-03-01T15:00:00", "2025-03-01T15:00:10"),
+            ]
+        else:  # day 2025-03-02: the overlap search returns only the D-1 crosser
+            rows = [("CROSSER", "2025-03-01T23:59:40", "2025-03-02T00:00:17")]
+        return _frame(rows)
+
+    monkeypatch.setattr(cli.search_module, "search", fake_search)
+    monkeypatch.setattr(cli.extract, "to_dataframe", fake_frame)
+    # Note: the real export.write_daily_parquet is used on purpose.
+
+    rc = cli.main(
+        [
+            "harvest",
+            "--outputdir",
+            str(out),
+            "--start",
+            "2025-03-01",
+            "--stop",
+            "2025-03-02",
+        ]
+    )
+    assert rc == 0
+    # Day 1's file is intact: all three full-day rows, not just the crosser.
+    day1 = pd.read_parquet(out / "NISAR_ocean_20250301.parquet")
+    assert set(day1["granule_id"]) == {"FULL_A", "FULL_B", "FULL_C"}
+    # Day 2 has no in-window product of its own, so no file for it.
+    assert not (out / "NISAR_ocean_20250302.parquet").exists()
+
+
+def _frame(rows: list[tuple[str, str, str]]) -> pd.DataFrame:
+    """Build a normalized frame from ``(granule_id, start, stop)`` triples."""
+    return pd.DataFrame(
+        {
+            "granule_id": [row[0] for row in rows],
+            "platform": ["NISAR"] * len(rows),
+            "geometry": ["POLYGON((0 0,1 0,1 1,0 1,0 0))"] * len(rows),
+            "start_time": pd.to_datetime([row[1] for row in rows]).tz_localize("UTC"),
+            "stop_time": pd.to_datetime([row[2] for row in rows]).tz_localize("UTC"),
+            "polarization": [["HH"]] * len(rows),
+            "beam_mode": [None] * len(rows),
+            "product_type": ["RSLC"] * len(rows),
+            "processing_level": ["L1"] * len(rows),
+        }
+    )
+
+
 def test_report_writes_html(tmp_path: Path) -> None:
     catalog = tmp_path / "catalog"
     _write_daily(catalog, days=["2025-01-01", "2025-01-02"])
