@@ -113,8 +113,9 @@ def _add_harvest_args(sub: argparse.ArgumentParser) -> None:
         "--overwrite",
         action="store_true",
         default=None,
-        help="Re-harvest and rewrite days whose Parquet file already exists, instead of "
-        "skipping them (default: skip, or the value of `overwrite` in --conf).",
+        help="Re-harvest days whose Parquet file already exists and merge the fresh rows "
+        "into the existing file (union, never dropping rows), instead of skipping them "
+        "(default: skip, or the value of `overwrite` in --conf).",
     )
     sub.add_argument("--conf", type=Path, default=None, help="YAML configuration file.")
 
@@ -269,10 +270,14 @@ def _run_sequential(config: config_module.Config) -> int:
     For each day the ASF API is searched, the result extracted to a DataFrame and written to
     its ``{mission}_ocean_YYYYMMDD.parquet`` file. A day whose file already exists is skipped so
     a partially finished span is resumable, unless ``config.overwrite`` is set, in which case
-    the day is re-harvested and its Parquet rewritten (backfilling a run that happened while
-    the ASF catalog was still incomplete). A day that yields no product is a legitimate, quiet
-    day; a day whose search/extraction/export raises is counted as an error and skipped so the
-    rest of the window still runs.
+    the day is re-harvested and its fresh rows are **merged** into the existing Parquet (union,
+    the fresh row wins a ``granule_id`` collision) instead of replacing it, so a re-harvest
+    backfills a day whose first run happened while the ASF catalog was still incomplete without
+    ever dropping rows a degraded search no longer returns (issue #26). Only the rows whose
+    ``start_time`` falls on the day being processed are written: the ASF overlap search also
+    returns the previous day's midnight-crossing scenes, which belong to that day's own file.
+    A day that yields no product is a legitimate, quiet day; a day whose search/extraction/
+    export raises is counted as an error and skipped so the rest of the window still runs.
 
     The run prints a single starting line, a tqdm progress bar, and a final summary — the
     per-day, per-file and ASF chatter is silenced for the duration of the loop.
@@ -319,6 +324,16 @@ def _run_sequential(config: config_module.Config) -> int:
                 if not products:
                     continue
                 frame = extract.to_dataframe(products, mission=config.mission)
+                # The ASF temporal filter is an overlap test, so the search for day D also
+                # returns the previous day's scenes that cross UTC midnight (start D-1
+                # 23:59:xx, stop D 00:00:xx). Those rows belong to D-1's file — which the
+                # search for D-1 already wrote in full, a scene's start day always lying
+                # inside its own search window — and must not be written out here: doing
+                # so would rewrite D-1's file with only the crossers and destroy it
+                # (issue #26). Keep only the rows of the day being processed.
+                frame = frame[frame["start_time"].dt.date == day]
+                if frame.empty:
+                    continue
                 written.extend(
                     export.write_daily_parquet(frame, config.output_dir, mission=config.mission)
                 )

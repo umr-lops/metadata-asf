@@ -57,7 +57,10 @@ metadata-asf harvest \
 
 The window is harvested **sequentially, one day at a time**: each day is searched, extracted
 and written to its own Parquet file. A day whose file already exists is skipped, so a partially
-finished span can simply be re-run to completion.
+finished span can simply be re-run to completion. With `--overwrite`, a re-harvested day's fresh
+rows are **merged** into the existing file (union, the fresh row wins a `granule_id` collision)
+rather than replacing it, so re-running a day backfills products that arrived late or were
+reprocessed upstream without ever dropping rows a degraded search no longer returns.
 
 | Option            | Required | Description                                                        |
 |-------------------|----------|--------------------------------------------------------------------|
