@@ -98,6 +98,48 @@ def test_gslc_derives_l2() -> None:
     assert row["processing_level"] == "L2"
 
 
+def _alos2_slc() -> FakeProduct:
+    """A realistic ALOS-2 L1.1 ScanSAR product as returned by the ASF API."""
+    return FakeProduct(
+        {
+            "fileID": "ALOS2523391700-240131-WBDR1.1__A",
+            "platform": "ALOS-2",
+            "startTime": "2024-01-31T23:11:39Z",
+            "stopTime": "2024-01-31T23:12:31Z",
+            "polarization": ["HH", "HV"],
+            "beamModeType": "WBD",
+            "processingLevel": None,
+        },
+        geometry=_footprint(),
+    )
+
+
+def test_alos2_row() -> None:
+    """ALOS-2: product_type is decoded from the file name, level derived, beam_mode
+    read from the beamModeType property (the processingLevel property is None)."""
+    df = extract.to_dataframe([_alos2_slc()], mission="ALOS-2")
+    row = df.iloc[0]
+    assert row["granule_id"] == "ALOS2523391700-240131-WBDR1.1__A"
+    assert row["platform"] == "ALOS-2"
+    assert row["geometry"].startswith("POLYGON")
+    assert row["start_time"] == pd.Timestamp("2024-01-31T23:11:39", tz="UTC")
+    assert row["stop_time"] == pd.Timestamp("2024-01-31T23:12:31", tz="UTC")
+    assert row["polarization"] == ["HH", "HV"]
+    assert row["beam_mode"] == "WBD"
+    assert row["product_type"] == "SLC"
+    assert row["processing_level"] == "L1"
+
+
+def test_alos2_unknown_file_name_leaves_product_type_empty() -> None:
+    product = _alos2_slc()
+    assert product.properties is not None
+    product.properties = {**product.properties, "fileID": "not-an-alos2-name"}
+    df = extract.to_dataframe([product], mission="ALOS-2")
+    row = df.iloc[0]
+    assert pd.isna(row["product_type"])
+    assert pd.isna(row["processing_level"])
+
+
 def test_beam_mode_decoded_from_nisar_filename() -> None:
     product = _full_rslc()
     assert product.properties is not None

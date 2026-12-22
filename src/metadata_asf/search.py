@@ -56,10 +56,8 @@ def search(
             original call as-is.
     """
     profile = get_profile(mission)
-    requested = product_types or [ptype for _level, ptype in profile.supported_products]
     options: dict[str, object] = {
         "dataset": profile.asf_dataset,
-        "processingLevel": requested,
         # asf_search's dateparser reads a bare "YYYY-MM-DD" as midnight UTC, so a single
         # --date D would collapse to the empty window [D 00:00, D 00:00] and a range
         # A:B would drop the end day. Anchor start to 00:00:00Z and end to 23:59:59Z so the
@@ -67,6 +65,17 @@ def search(
         "start": _start_of_day(start),
         "end": _end_of_day(end),
     }
+    if profile.search_by_processing_level:
+        requested = product_types or [ptype for _level, ptype in profile.supported_products]
+        options["processingLevel"] = requested
+    elif product_types is not None:
+        # The mission's collection exposes no usable PROCESSING_TYPE CMR attribute, so
+        # the filter cannot be applied: surface it instead of silently ignoring.
+        raise ValueError(
+            f"Mission {mission!r} does not support the processingLevel filter "
+            f"(its ASF collection exposes no PROCESSING_TYPE attribute), so "
+            f"product_types={product_types!r} cannot be applied."
+        )
     wkt = intersects_with or profile.default_ocean_wkt
     if wkt is not None:
         options["intersectsWith"] = wkt
