@@ -30,6 +30,14 @@ class MissionProfile:
         decode_beam_mode: optional callable deriving the ``beam_mode`` column from a
             ``granule_id`` (e.g. NISAR has no ASF beam-mode property, so it is decoded
             from the product file name); ``None`` leaves the column empty.
+        decode_product_type: optional callable deriving the ``product_type`` column
+            from a ``granule_id`` when the mission exposes no ASF property carrying it
+            (e.g. ALOS-2 encodes the level in the product file name); ``None`` leaves
+            the cell empty.
+        search_by_processing_level: whether the ASF search must filter on the
+            ``processingLevel`` keyword. ``True`` for most missions; ``False`` for
+            missions whose collection exposes no usable ``PROCESSING_TYPE`` CMR
+            attribute (e.g. ALOS-2, where the filter would return zero products).
     """
 
     def __init__(
@@ -40,6 +48,8 @@ class MissionProfile:
         default_ocean_wkt: str | None = None,
         field_mapping: dict[str, list[str]] | None = None,
         decode_beam_mode: Callable[[str], str | None] | None = None,
+        decode_product_type: Callable[[str], str | None] | None = None,
+        search_by_processing_level: bool = True,
     ) -> None:
         self.name = name
         self.asf_dataset = asf_dataset
@@ -49,6 +59,8 @@ class MissionProfile:
             column: list(properties) for column, properties in (field_mapping or {}).items()
         }
         self.decode_beam_mode = decode_beam_mode
+        self.decode_product_type = decode_product_type
+        self.search_by_processing_level = search_by_processing_level
 
 
 __all__ = ["MissionProfile"]

@@ -111,6 +111,35 @@ def test_product_types_restricts_processing_level(monkeypatch: pytest.MonkeyPatc
     assert calls[0]["processingLevel"] == ["RSLC"]
 
 
+def test_alos2_search_sends_no_processing_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ASF ALOS-2 collection exposes no PROCESSING_TYPE attribute, so the
+    processingLevel filter must not be sent (it would return zero products)."""
+    calls: list[dict[str, object]] = []
+
+    def fake_search(**kwargs: object) -> list[object]:
+        calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr("asf_search.search", fake_search)
+    result = search("ALOS-2", dt.date(2024, 1, 1), dt.date(2024, 1, 31))
+    assert result == []
+    assert len(calls) == 1
+    kwargs = calls[0]
+    assert kwargs["dataset"] == "ALOS-2"
+    assert "processingLevel" not in kwargs
+    assert kwargs["start"] == "2024-01-01T00:00:00Z"
+    assert kwargs["end"] == "2024-01-31T23:59:59Z"
+    assert str(kwargs["intersectsWith"]).startswith("POLYGON")
+
+
+def test_alos2_product_types_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requesting a product-type restriction on a mission without a processing-level
+    filter is a caller error and must not be silently ignored."""
+    monkeypatch.setattr("asf_search.search", lambda **kw: pytest.fail("must not be called"))
+    with pytest.raises(ValueError, match="processingLevel filter"):
+        search("ALOS-2", dt.date(2024, 1, 1), dt.date(2024, 1, 31), product_types=["SLC"])
+
+
 def test_unknown_mission_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("asf_search.search", lambda **kw: [])
     with pytest.raises(UnknownMissionError):

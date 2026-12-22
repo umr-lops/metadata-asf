@@ -128,6 +128,21 @@ def to_dataframe(products: Sequence[asf.ASFProduct], mission: str) -> pd.DataFra
         if level is None:
             note_missing("processing_level")
 
+    # ``product_type`` has no ASF property on some missions (e.g. ALOS-2, where the
+    # level is encoded in the product file name); when the profile provides a decoder
+    # it is derived from ``granule_id`` for rows the field mapping left empty. Rows
+    # recovered this way are no longer counted as missing.
+    if profile.decode_product_type is not None:
+        for index, granule_id in enumerate(rows["granule_id"]):
+            if rows["product_type"][index] is None and granule_id is not None:
+                decoded = profile.decode_product_type(str(granule_id))
+                if decoded is not None:
+                    rows["product_type"][index] = decoded
+                    rows["processing_level"][index] = level_by_type.get(decoded)
+                    missing["product_type"] = max(0, missing.get("product_type", 0) - 1)
+                    if rows["processing_level"][index] is not None:
+                        missing["processing_level"] = max(0, missing.get("processing_level", 0) - 1)
+
     # ``beam_mode`` has no ASF property on some missions (e.g. NISAR); when the profile
     # provides a decoder it is derived from ``granule_id`` (NISAR encodes it in the
     # filename MODE/POLE fields). Rows already carrying a value are left untouched.

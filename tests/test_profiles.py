@@ -7,6 +7,7 @@ from collections.abc import Callable, Generator
 import pytest
 
 from metadata_asf.profiles import MISSIONS, UnknownMissionError, get_profile
+from metadata_asf.profiles.alos2 import alos2_profile
 from metadata_asf.profiles.base import MissionProfile
 from metadata_asf.profiles.nisar import nisar_profile
 
@@ -33,6 +34,8 @@ def test_profile_defaults() -> None:
     assert prof.supported_products == [("L1", "RSLC")]
     assert prof.default_ocean_wkt is None
     assert prof.field_mapping == {}
+    assert prof.decode_product_type is None
+    assert prof.search_by_processing_level is True
 
 
 def test_profile_copies_supported_products() -> None:
@@ -72,6 +75,13 @@ def test_registry_contains_nisar() -> None:
     assert "NISAR" in MISSIONS
 
 
+def test_registry_contains_alos2() -> None:
+    """ALOS-2 is registered and resolves to its profile (AGENTS.md section 3)."""
+    assert "ALOS-2" in MISSIONS
+    assert MISSIONS["ALOS-2"] is alos2_profile
+    assert get_profile("ALOS-2") is alos2_profile
+
+
 def test_get_profile_known(clear_registry: None) -> None:
     """A registered name resolves back to its profile object."""
     prof = MissionProfile(name="NISAR", asf_dataset="NISAR", supported_products=[])
@@ -85,11 +95,11 @@ def test_get_profile_unknown_lists_available(clear_registry: None) -> None:
         name="SENTINEL-1", asf_dataset="SENTINEL-1", supported_products=[]
     )
     with pytest.raises(UnknownMissionError) as excinfo:
-        get_profile("ALOS-2")
-    assert "Unknown mission 'ALOS-2'" in str(excinfo.value)
+        get_profile("ERS-2")
+    assert "Unknown mission 'ERS-2'" in str(excinfo.value)
     assert "NISAR" in str(excinfo.value)
     assert "SENTINEL-1" in str(excinfo.value)
-    assert set(excinfo.value.available) == {"NISAR", "SENTINEL-1"}
+    assert set(excinfo.value.available) == {"NISAR", "ALOS-2", "SENTINEL-1"}
 
 
 def test_get_profile_unknown_empty_registry(clear_registry: None) -> None:
@@ -146,3 +156,60 @@ class TestNisarBeamModeDecoder:
     @pytest.mark.parametrize("bad", ["not a nisar", "", "NISAR_L1_RSLC", "SENTINEL-1_1_PR_RSLC"])
     def test_non_nisar_names_yield_none(self, bad: str) -> None:
         assert self._decode()(bad) is None
+
+
+class TestAlos2ProductTypeDecoder:
+    """The ALOS-2 profile decodes its ``product_type`` from the product file name."""
+
+    def _decode(self) -> Callable[[str], str | None]:
+        decode = alos2_profile.decode_product_type
+        assert decode is not None
+        return decode
+
+    def test_profile_exposes_decoder(self) -> None:
+        assert alos2_profile.decode_product_type is not None
+        assert MISSIONS["ALOS-2"].decode_product_type is not None
+
+    def test_profile_disables_processing_level_filter(self) -> None:
+        # The ASF ALOS-2 collection exposes no PROCESSING_TYPE attribute; filtering
+        # on processingLevel would return zero products (see the profile docstring).
+        assert alos2_profile.search_by_processing_level is False
+        assert nisar_profile.search_by_processing_level is True
+
+    def test_decodes_slc(self) -> None:
+        decode = self._decode()
+        assert decode("ALOS2523391700-240131-WBDR1.1__A") == "SLC"
+        assert decode("ALOS2225333100-180726-WWDR1.1__D") == "SLC"
+        # R/L is a processing variant: both R1.1 and L1.1 are L1.1 SLC products.
+        assert decode("ALOS2032760050-141231-VBDL1.1__A") == "SLC"
+        assert decode("ALOS2523391650-240131-WBSR1.1__D") == "SLC"
+
+    def test_decodes_other_levels(self) -> None:
+        decode = self._decode()
+        assert decode("ALOS2523391700-240131-WBDR1.5RUA") == "GRD"
+        assert decode("ALOS2523391700-240131-WBDL1.5RMA") == "GRD"
+        assert decode("ALOS2523391700-240131-FBDR2.1GUA") == "GEO"
+
+    @pytest.mark.parametrize(
+        "bad",
+        ["", "not an alos2 name", "ALOS2523391700-240131", "NISAR_L1_PR_RSLC_0005", "WBDR9.9__A"],
+    )
+    def test_unknown_shapes_yield_none(self, bad: str) -> None:
+        assert self._decode()(bad) is None
+
+
+def test_alos2_profile_shape() -> None:
+    """The ALOS-2 profile carries the fields the search/extract core relies on."""
+    prof = alos2_profile
+    assert prof.name == "ALOS-2"
+    assert prof.asf_dataset == "ALOS-2"
+    assert prof.supported_products == [("L1", "SLC")]
+    assert prof.default_ocean_wkt is not None
+    assert prof.field_mapping == {
+        "granule_id": ["fileID"],
+        "platform": ["platform"],
+        "start_time": ["startTime"],
+        "stop_time": ["stopTime"],
+        "polarization": ["polarization"],
+        "beam_mode": ["beamModeType"],
+    }

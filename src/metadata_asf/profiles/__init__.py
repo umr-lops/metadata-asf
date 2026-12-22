@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from metadata_asf.profiles.alos2 import alos2_profile
 from metadata_asf.profiles.base import MissionProfile
 from metadata_asf.profiles.nisar import nisar_profile
 
@@ -26,6 +27,7 @@ class UnknownMissionError(KeyError):
 #: a module in this package and one entry here — nothing else.
 MISSIONS: dict[str, MissionProfile] = {
     "NISAR": nisar_profile,
+    "ALOS-2": alos2_profile,
 }
 
 
